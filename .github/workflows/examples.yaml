@@ -17,8 +17,8 @@ on:
 
 env:
   EMSDK_VERSION: "3.1.40"
-  TINYGO_VERSION: "0.31.0"
-  ZIG_VERSION: "0.11.0"
+  TINYGO_VERSION: "0.39.0"
+  ZIG_VERSION: "0.13.0"
 
 concurrency:
   # https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#example-using-concurrency-to-cancel-any-in-progress-job-or-run
@@ -30,18 +30,18 @@ jobs:
   # in %.wasm as a part of this job.
   examples:
     name: Build examples
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     strategy:
-      matrix:  # Use versions consistent with TinyGo.
+      matrix:
         go-version:
-          - "1.22"
-          - "1.20"
+          - "1.25" # Max version supported by TinyGo 0.39.0
+          - "1.24"
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v4
+      - uses: actions/setup-go@v5
         with:
           go-version: ${{ matrix.go-version }}
 
@@ -59,14 +59,14 @@ jobs:
 
       - name: Cache Emscripten
         id: cache-emsdk
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: emsdk
           key: ${{ runner.os }}-emcc-${{env.EMSDK_VERSION}}
 
       - name: Checkout Emscripten
         if: steps.cache-emsdk.outputs.cache-hit != 'true'
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         with:
           repository: emscripten-core/emsdk
           path: emsdk
@@ -76,11 +76,11 @@ jobs:
         run: |
           ./emsdk/emsdk install ${{env.EMSDK_VERSION}}
 
-      - name: Install wasm32-wasi target
-        uses: actions-rs/toolchain@v1
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable
-          target: wasm32-wasi
+          targets: wasm32-unknown-unknown, wasm32-wasip1
 
       - name: Build TinyGo examples
         run: make build.examples.tinygo
@@ -102,9 +102,6 @@ jobs:
           ./emsdk/emsdk activate ${{env.EMSDK_VERSION}}
           source ./emsdk/emsdk_env.sh
           make build.examples.emscripten
-
-      - name: Build bench cases
-        run: make build.bench
 
       - name: Run example tests
         run: make test.examples

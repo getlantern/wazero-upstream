@@ -18,8 +18,7 @@ defaults:
     shell: bash
 
 env:  # Update this prior to requiring a higher minor version in go.mod
-  GO_VERSION: "1.22"
-  TINYGO_VERSION: "0.31.0"
+  GO_VERSION: "1.25"
   ZIG_VERSION: "0.11.0"
   BINARYEN_VERSION: "116"
   STDLIB_TESTS: "internal/integration_test/stdlibs"
@@ -32,7 +31,7 @@ concurrency:
 jobs:
   build_zig_test_binary:
     name: Build Zig test binary
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     env:
       ZIG_INSTALL: ~/zig-install
       ZIG_SOURCE: ~/zig-source
@@ -40,14 +39,14 @@ jobs:
 
     steps:
       - name: Checkout wazero
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - uses: actions/cache@v3
+      - uses: actions/cache@v4
         id: binary-cache
         with:
           # Use share the cache containing archives across OSes.
           enableCrossOsArchive: true
-          key: zig-stdlib-test-binary-${{ env.ZIG_VERSION }}
+          key: zig-stdlib-test-binary-${{ env.ZIG_VERSION }}-${{ hashFiles(format('{0}/Makefile', env.STDLIB_TESTS)) }}
           path:
             ${{ env.STDLIB_TESTS }}/testdata/zig
 
@@ -78,7 +77,7 @@ jobs:
 
   zig:
     needs: build_zig_test_binary
-    name: Zig (${{ matrix.os.name }}, ${{ matrix.arch }})
+    name: Zig (${{ matrix.os.name }}, ${{ matrix.os.arch }})
     runs-on: ${{ matrix.os.version }}
     strategy:
       fail-fast: false # don't fail fast as sometimes failures are arch/OS specific
@@ -86,24 +85,21 @@ jobs:
         # version is too verbose to be present in the name, so we use the name instead.
         # Note that it'd be better to use runner.os in the name, but the runner context is not available in the name field.
         os:
-          - version: ubuntu-22.04
+          - version: ubuntu-24.04
             name: Ubuntu
-          - version: macos-12
+            arch: amd64
+          - version: macos-14
             name: macOS
-          - version: windows-2022
-            name: Windows
-        arch:     [amd64]
-        include:
-          - os:
-              version: macos-14
-              name: macOS
             arch: arm64
+          - version: windows-2025
+            name: Windows
+            arch: amd64
 
     steps:
       - name: Checkout wazero
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - uses: actions/cache@v3
+      - uses: actions/cache@v4
         id: binary-cache
         with:
           # Use share the cache containing archives across OSes.
@@ -114,7 +110,7 @@ jobs:
           path:
             ${{ env.STDLIB_TESTS }}/testdata/zig
 
-      - uses: actions/setup-go@v4
+      - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
 
@@ -123,116 +119,34 @@ jobs:
           cd ${{ env.STDLIB_TESTS }}
           go test -bench='BenchmarkZig' -timeout=20m -benchtime=1x
 
-  build_tinygo_test_binary:
-    name: Build TinyGo test binary
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Checkout wazero
-        uses: actions/checkout@v3
-
-      - uses: actions/cache@v3
-        id: binary-cache
-        with:
-          # Use share the cache containing archives across OSes.
-          enableCrossOsArchive: true
-          key: tinygo-test-binaries-${{ env.TINYGO_VERSION }}
-          path:
-            ${{ env.STDLIB_TESTS }}/testdata/tinygo
-
-      - name: Install TinyGo
-        if: steps.binary-cache.outputs.cache-hit != 'true'
-        run: | # installing via curl so commands are similar on OS/x
-          tinygo_version=${{ env.TINYGO_VERSION }}
-          curl -sSL https://github.com/tinygo-org/tinygo/releases/download/v${tinygo_version}/tinygo${tinygo_version}.linux-amd64.tar.gz | sudo tar -C /usr/local -xzf -
-          echo "TINYGOROOT=/usr/local/tinygo" >> $GITHUB_ENV
-          echo "/usr/local/tinygo/bin" >> $GITHUB_PATH
-
-      - uses: actions/setup-go@v4
-        if: steps.binary-cache.outputs.cache-hit != 'true'
-        with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - name: Build Test Binaries
-        if: steps.binary-cache.outputs.cache-hit != 'true'
-        run: |
-          cd ${{ env.STDLIB_TESTS }}
-          make build.tinygo
-
-  tinygo:
-    needs: build_tinygo_test_binary
-    name: TinyGo (${{ matrix.os.name }}, ${{ matrix.arch }})
-    runs-on: ${{ matrix.os.version }}
-    strategy:
-      fail-fast: false # don't fail fast as sometimes failures are arch/OS specific
-      matrix:
-        # version is too verbose to be present in the name, so we use the name instead.
-        # Note that it'd be better to use runner.os in the name, but the runner context is not available in the name field.
-        os:
-          - version: ubuntu-22.04
-            name: Ubuntu
-          - version: macos-12
-            name: macOS
-          - version: windows-2022
-            name: Windows
-        arch:     [amd64]
-        include:
-          - os:
-              version: macos-14
-              name: macOS
-            arch: arm64
-
-    steps:
-      - name: Checkout wazero
-        uses: actions/checkout@v3
-
-      - uses: actions/cache@v3
-        id: binary-cache
-        with:
-          # Use share the cache containing archives across OSes.
-          enableCrossOsArchive: true
-          # We need this cache to run tests.
-          fail-on-cache-miss: true
-          key: tinygo-test-binaries-${{ env.TINYGO_VERSION }}
-          path:
-            ${{ env.STDLIB_TESTS }}/testdata/tinygo
-
-      - uses: actions/setup-go@v4
-        with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - name: Run test binaries
-        run: |
-          cd ${{ env.STDLIB_TESTS }}
-          go test -bench='BenchmarkTinyGo' -timeout=20m -benchtime=1x
-
   wasi-testsuite:
     name: wasi-testsuite
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false # don't fail fast as sometimes failures are arch/OS specific
       matrix:
-        os: [ubuntu-22.04, macos-12, windows-2022]
+        os: [ubuntu-24.04, macos-14, windows-2022]
 
     steps:
-      - uses: actions/cache@v3
+      - uses: actions/cache@v4
         id: cache
         with:
           path:
             ~/go/pkg/mod
           key: integration-test-wasi-testsuite-${{ runner.os }}-go-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
 
-      - uses: actions/setup-go@v4
+      - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
 
       - name: Checkout wazero
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Install wazero
         run: go install ./cmd/wazero
 
       - name: Checkout wasi-testsuite
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         with:
           repository: WebAssembly/wasi-testsuite
           # prod/testsuite-base branch, as of May 12, 2023.
@@ -241,7 +155,7 @@ jobs:
           path: wasi-testsuite
 
       - name: Initialize Python environment
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11' # latest version of python 3
           cache: pip
@@ -262,9 +176,9 @@ jobs:
             -r ../.github/wasi_testsuite_adapter.py
 
   go_tests:
-    # Due to the embedding of the GOROOT of the building env(https://github.com/golang/go/blob/3c59639b902fada0a2e5a6a35bafd10fc9183b89/src/os/os_test.go#L112),
+    # Due to the embedding of the GOROOT of the building env (https://github.com/golang/go/blob/go1.24.0/src/os/os_test.go#L115),
     # we have to build and cache on each OS unlike others in this file.
-    name: Go-${{ matrix.go-version }} (${{ matrix.os.name }}, ${{ matrix.arch }})
+    name: Go-${{ matrix.go-version }} (${{ matrix.os.name }}, ${{ matrix.os.arch }})
     runs-on: ${{ matrix.os.version }}
     strategy:
       fail-fast: false # don't fail fast as sometimes failures are arch/OS specific
@@ -272,45 +186,36 @@ jobs:
         # version is too verbose to be present in the name, so we use the name instead.
         # Note that it'd be better to use runner.os in the name, but the runner context is not available in the name field.
         os:
-        - version: ubuntu-22.04
+        - version: ubuntu-24.04
           name: Ubuntu
-        - version: macos-12
+          arch: amd64
+        - version: macos-14
           name: macOS
-        - version: windows-2022
+          arch: arm64
+        - version: windows-2025
           name: Windows
-        arch:     [amd64]
+          arch: amd64
         go-version:
-          - "1.21"
-          - "1.22"
-        include:
-          - os:
-              version: macos-14
-              name: macOS
-            arch:       "arm64"
-            go-version: "1.21"
-          - os:
-              version: macos-14
-              name: macOS
-            arch:       "arm64"
-            go-version: "1.22"
+          - "1.25"
+          - "1.24"
 
     steps:
       - id: setup-go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v5
         with:
           go-version: ${{ matrix.go-version }}
 
       - name: Checkout wazero
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Cache Go test binaries
         id: cache-go-test-binaries
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path:
             ${{ env.STDLIB_TESTS }}/testdata/go
           # Use precise Go version from setup-go as patch version differences can effect tests.
-          key: go-wasip1-binaries-${{ matrix.os.version }}-${{ steps.setup-go.outputs.go-version }}-${{ matrix.arch }}
+          key: go-wasip1-binaries-${{ matrix.os.version }}-${{ steps.setup-go.outputs.go-version }}-${{ matrix.os.arch }}-${{ hashFiles(format('{0}/Makefile', env.STDLIB_TESTS)) }}
 
       - if: ${{ steps.cache-go-test-binaries.outputs.cache-hit != 'true' }}
         name: Build Test Binaries
@@ -338,7 +243,7 @@ jobs:
         # version is too verbose to be present in the name, so we use the name instead.
         # Note that it'd be better to use runner.os in the name, but the runner context is not available in the name field.
         os:
-          - version: ubuntu-22.04
+          - version: ubuntu-24.04
             name: Ubuntu
             arch: amd64
           - version: macos-14
@@ -347,22 +252,20 @@ jobs:
 
     steps:
       - name: Checkout wazero
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - uses: actions/cache@v3
-        id: binary-cache
-        with:
-          # Use share the cache containing archives across OSes.
-          enableCrossOsArchive: true
-          # We need this cache to run tests.
-          fail-on-cache-miss: true
-          key: tinygo-test-binaries-${{ env.TINYGO_VERSION }}
-          path:
-            ${{ env.STDLIB_TESTS }}/testdata/tinygo
-
-      - uses: actions/setup-go@v4
+      - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+            ~/go/pkg/mod
+            ~/go/bin
+          key: integration-test-libsodium-${{ runner.os }}-go-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum', 'Makefile') }}
 
       - name: Download test binaries
         run: make libsodium

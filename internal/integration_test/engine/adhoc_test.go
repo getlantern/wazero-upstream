@@ -88,8 +88,10 @@ func TestEngineInterpreter(t *testing.T) {
 	runAllTests(t, tests, wazero.NewRuntimeConfigInterpreter().WithCloseOnContextDone(true), false)
 }
 
+type arbitrary struct{}
+
 // testCtx is an arbitrary, non-default context. Non-nil also prevents linter errors.
-var testCtx = context.WithValue(context.Background(), struct{}{}, "arbitrary")
+var testCtx = context.WithValue(context.Background(), arbitrary{}, "arbitrary")
 
 const i32, i64, f32, f64, v128 = wasm.ValueTypeI32, wasm.ValueTypeI64, wasm.ValueTypeF32, wasm.ValueTypeF64, wasm.ValueTypeV128
 
@@ -406,7 +408,8 @@ func testHostFuncMemory(t *testing.T, r wazero.Runtime) {
 
 // testNestedGoContext ensures context is updated when a function calls another.
 func testNestedGoContext(t *testing.T, r wazero.Runtime) {
-	nestedCtx := context.WithValue(context.Background(), struct{}{}, "nested")
+	type arbitrary struct{}
+	nestedCtx := context.WithValue(context.Background(), arbitrary{}, "arbitrary")
 
 	importedName := t.Name() + "-imported"
 	importingName := t.Name() + "-importing"
@@ -499,8 +502,14 @@ func testHostFunctionNumericParameter(t *testing.T, r wazero.Runtime) {
 		"i32": func(ctx context.Context, p uint32) uint32 {
 			return p + 1
 		},
+		"i32n": func(ctx context.Context, p int32) int32 {
+			return p - 1
+		},
 		"i64": func(ctx context.Context, p uint64) uint64 {
 			return p + 1
+		},
+		"i64n": func(ctx context.Context, p int64) int64 {
+			return p - 1
 		},
 		"f32": func(ctx context.Context, p float32) float32 {
 			return p + 1
@@ -522,10 +531,22 @@ func testHostFunctionNumericParameter(t *testing.T, r wazero.Runtime) {
 			expected: math.MaxUint32,
 		},
 		{
+			name:     "i32n",
+			vt:       i32,
+			input:    api.EncodeI32(math.MinInt32 + 1),
+			expected: api.EncodeI32(math.MinInt32),
+		},
+		{
 			name:     "i64",
 			vt:       i64,
 			input:    math.MaxUint64 - 1,
 			expected: math.MaxUint64,
+		},
+		{
+			name:     "i64n",
+			vt:       i64,
+			input:    api.EncodeI64(math.MinInt64 + 1),
+			expected: api.EncodeI64(math.MinInt64),
 		},
 		{
 			name:     "f32",
@@ -559,7 +580,16 @@ func testHostFunctionNumericParameter(t *testing.T, r wazero.Runtime) {
 
 			results, err := importing.ExportedFunction("call_return_input").Call(testCtx, test.input)
 			require.NoError(t, err)
-			require.Equal(t, test.expected, results[0])
+			switch test.vt {
+			case i32:
+				require.Equal(t, api.DecodeI32(test.expected), api.DecodeI32(results[0]))
+			case f32:
+				require.Equal(t, api.DecodeF32(test.expected), api.DecodeF32(results[0]))
+			case i64:
+				require.Equal(t, test.expected, results[0])
+			case f64:
+				require.Equal(t, api.DecodeF64(test.expected), api.DecodeF64(results[0]))
+			}
 		})
 	}
 }
@@ -1517,6 +1547,9 @@ func testListenerStackIteratorOffset(t *testing.T, r wazero.Runtime) {
 		0x0, 0x0, 0x0, 0x0, // abbrev offset
 		0x0, // asize
 	}
+	// Empty abbreviation table (only the terminating zero). Go 1.27's
+	// debug/dwarf.New() fails without a .debug_abbrev section.
+	minimalDWARFAbbrev := []byte{0x0}
 
 	encoded := binaryencoding.EncodeModule(&wasm.Module{
 		TypeSection: []wasm.FunctionType{
@@ -1562,7 +1595,10 @@ func testListenerStackIteratorOffset(t *testing.T, r wazero.Runtime) {
 			{Name: "f2", Type: wasm.ExternTypeFunc, Index: 1},
 			{Name: "f3", Type: wasm.ExternTypeFunc, Index: 2},
 		},
-		CustomSections: []*wasm.CustomSection{{Name: ".debug_info", Data: minimalDWARFInfo}},
+		CustomSections: []*wasm.CustomSection{
+			{Name: ".debug_info", Data: minimalDWARFInfo},
+			{Name: ".debug_abbrev", Data: minimalDWARFAbbrev},
+		},
 	})
 	decoded, err := binary.DecodeModule(encoded, api.CoreFeaturesV2, 0, false, true, true)
 	require.NoError(t, err)

@@ -14,7 +14,7 @@ on:
       - 'netlify.toml'
 
 env:  # Update this prior to requiring a higher minor version in go.mod
-  GO_VERSION: "1.22"
+  GO_VERSION: "1.26"
 
 defaults:
   run:  # use bash for all operating systems unless overridden
@@ -26,36 +26,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # check:
-  #   name: Pre-commit check
-  #   # wabt requires a later version of libc than what's installed on ubuntu-22.04.
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - name: Install latest wast2json
-  #       run: |  # Needed for build.spectest. wabt includes wast2json.
-  #         wabt_version=1.0.34
-  #         wabt_url=https://github.com/WebAssembly/wabt/releases/download/${wabt_version}/wabt-${wabt_version}-ubuntu.tar.gz
-  #         curl -sSL ${wabt_url} | tar --strip-components 2 -C /usr/local/bin -xzf - wabt-${wabt_version}/bin/wast2json
+  check:
+    name: Pre-commit check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
 
-  #     - uses: actions/checkout@v3
+      - uses: actions/setup-go@v6
+        with:  # not cache: true as we also need to cache golint
+          cache: false
+          go-version: ${{ env.GO_VERSION }}
 
-  #     - uses: actions/setup-go@v4
-  #       with:  # not cache: true as we also need to cache golint
-  #         cache: false
-  #         go-version: ${{ env.GO_VERSION }}
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+            ~/go/pkg/mod
+            ~/go/bin
+          key: check-${{ runner.os }}-go-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum', 'Makefile') }}
 
-  #     - uses: actions/cache@v3
-  #       with:
-  #         path: |
-  #           ~/.cache/go-build
-  #           ~/.cache/golangci-lint
-  #           ~/go/pkg/mod
-  #           ~/go/bin
-  #         key: check-${{ runner.os }}-go-${{ matrix.go-version }}-${{ hashFiles('**/go.sum', 'Makefile') }}
-
-  #     - run: make build.spectest
-
-  #     - run: make check
+      - run: make check
 
   test:
     name: ${{ matrix.platform.arch }}, ${{ matrix.platform.os }}, Go-${{ matrix.go-version }}
@@ -64,29 +55,27 @@ jobs:
       fail-fast: false  # don't fail fast as sometimes failures are arch/OS specific
       matrix:  # Use versions consistent with wazero's Go support policy.
         platform:
-        - os: ubuntu-22.04
+        - os: ubuntu-24.04
           arch: amd64
-        - os: macos-12
+        - os: windows-2025
           arch: amd64
-        - os: windows-2022
-          arch: amd64
-        - os: macos-14
+        - os: macos-26
           arch: arm64
         go-version:
-          - "1.22"  # Current Go version
-          - "1.20"  # Floor Go version of wazero (current - 2)
+          - "1.27"  # Current Go version
+          - "1.26"  # Previous Go version (current - 1), the minimum for water-go
 
     steps:
 
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-go@v4
+      - uses: actions/setup-go@v6
         with:
           go-version: ${{ matrix.go-version }}
 
       # Ensure the pagefile is large enough to execute tests like TestStore_hammer_close on Windows.
       - name: configure Pagefile
-        uses: al-cheb/configure-pagefile-action@v1.2
+        uses: al-cheb/configure-pagefile-action@v1.5
         if: runner.os == 'Windows'
         with:
           minimum-size: 8GB
@@ -108,110 +97,155 @@ jobs:
         run: bash <(curl -s https://codecov.io/bash)
 
   test_scratch:
-    name: ${{ matrix.arch }}, Linux (scratch), Go-${{ matrix.go-version }}
-    runs-on: ubuntu-22.04
+    name: ${{ matrix.platform.arch }}, Linux (scratch), Go-${{ matrix.go-version }}
+    runs-on: ${{ matrix.platform.os }}
     strategy:
       fail-fast: false  # don't fail fast as sometimes failures are arch/OS specific
       matrix:  # Use versions consistent with wazero's Go support policy.
         go-version:
-          - "1.22"  # Current Go version
-          - "1.20"  # Floor Go version of wazero (current - 2)
-        arch:
-          - "amd64"
-          - "arm64"
-          - "riscv64"
+          - "1.27"  # Current Go version
+          - "1.26"  # Previous Go version (current - 1), the minimum for water-go
+        platform:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
 
     steps:
 
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-go@v4
+      - uses: actions/setup-go@v6
         with:
           go-version: ${{ matrix.go-version }}
 
       - name: Build test binaries
-        # Exclude benchmarks as we don't run those in Docker
         run: |
-          go list -f '{{.Dir}}' ./... | egrep -v '(bench|vs|spectest)' | xargs -Ipkg go test pkg -c -o pkg.test
+          parent="$(dirname $PWD)/"
+          go list -f '{{.Dir}}' ./... | egrep -v 'spectest' | while IFS= read -r pkg; do
+          basepath="${pkg#${parent}}"
+          echo go test "${pkg}" -c -o "_tests/${basepath}.test"
+          go test "${pkg}" -c -o "_tests/${basepath}.test"
+          done
           go build -o wazerocli ./cmd/wazero
         env:
-          GOARCH: ${{ matrix.arch }}
+          GOARCH: ${{ matrix.platform.arch }}
           CGO_ENABLED: 0
-
-      - name: Set up QEMU
-        if: ${{ matrix.arch != 'amd64' }}
-        uses: docker/setup-qemu-action@v2
-        with:  # Avoid docker.io rate-limits; built with internal-images.yml
-          image: ghcr.io/tetratelabs/wazero/internal-binfmt
-          platforms: ${{ matrix.arch }}
 
       - name: Build scratch container
         run: |
           echo 'FROM scratch' >> Dockerfile
-          echo 'CMD ["/test"]' >> Dockerfile
-          docker buildx build -t wazero:test --platform linux/${{ matrix.arch }} .
+          echo 'CMD ["/test", "-test.v"]' >> Dockerfile
+          docker buildx build -t wazero:test --platform linux/${{ matrix.platform.arch }} .
 
       - name: Run built test binaries
         # This runs all tests compiled above in sequence. Note: This mounts /tmp to allow t.TempDir() in tests.
-        run: find . -name "*.test" | xargs -Itestbin docker run --platform linux/${{ matrix.arch }} -v $(pwd)/testbin:/test -v $(pwd)/wazerocli:/wazero -e WAZEROCLI=/wazero --tmpfs /tmp --rm -t wazero:test
+        run: find _tests -name "*.test" | xargs -t -Itestbin docker run --platform linux/${{ matrix.platform.arch }} -v $(pwd)/testbin:/test -v $(pwd)/wazerocli:/wazero -e WAZEROCLI=/wazero --tmpfs /tmp --rm -t wazero:test
 
-  test_tinygo:
-    name: "TinyGo on Ubuntu"
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v2
-      - uses: actions/setup-go@v2
-        with:
-          go-version: "1.22"
-      - uses: acifani/setup-tinygo@v2
-        with:
-          tinygo-version: "0.31.2"
-      - run: tinygo build ./cmd/wazero
-      - run: tinygo build -size short -target pico -stack-size=8kb ./cmd/wazero
-
-  bench:
-    name: Benchmark
-    runs-on: ubuntu-22.04
+  test_bsd:
+    name: amd64, ${{ matrix.os.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false  # don't fail fast as sometimes failures are OS specific
+      matrix:
+        os:
+          - name: freebsd
+            version: "14.3"
+          - name: openbsd
+            version: "7.8"
 
     steps:
-      # Unlike the other CGO libraries, WasmEdge requires offline installation.
-      - name: Install WasmEdge
+      - uses: actions/checkout@v6
+
+      - name: Build test binaries
         run: |
-          wget -qO- https://raw.githubusercontent.com/WasmEdge/WasmEdge/master/utils/install.sh | sudo bash -s -- -p /usr/local -v ${WASMEDGE_VERSION}
-        # The version here is coupled to internal/integration_test/go.mod, but it
-        # isn't always the same as sometimes the Go layer has a broken release.
+          parent="$(dirname $PWD)/"
+          go list -f '{{.Dir}}' ./... | egrep -v 'imports|sysfs' | while IFS= read -r pkg; do
+          basepath="${pkg#${parent}}"
+          echo go test "${pkg}" -c -o "_tests/${basepath}.test"
+          go test "${pkg}" -c -o "_tests/${basepath}.test"
+          done
+          go build -o wazerocli ./cmd/wazero
         env:
-          WASMEDGE_VERSION: 0.12.1
+          GOOS: ${{ matrix.os.name }}
 
-      - uses: actions/checkout@v3
-
-      - uses: actions/setup-go@v4
+      - name: Run built test binaries
+        uses: cross-platform-actions/action@v0.32.0
+        env:
+          WAZEROCLI: ./wazerocli
         with:
-          go-version: ${{ env.GO_VERSION }}
+          operating_system: ${{ matrix.os.name }}
+          version: ${{ matrix.os.version }}
+          shell: bash
+          sync_files: runner-to-vm
+          environment_variables: WAZEROCLI
+          # This runs all tests compiled above in sequence.
+          run: find _tests -name "*.test" | xargs -t -Itestbin nice testbin -test.short -test.v
 
-      - run: make bench
+  test_vm:
+    name: amd64, ${{ matrix.os.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false  # don't fail fast as sometimes failures are OS specific
+      matrix:
+        os:
+          - name: dragonfly
+            version: "6.4.2"
+            action: 'vmactions/dragonflybsd-vm@v1'
+          - name: illumos
+            version: "r151054"
+            action: 'vmactions/omnios-vm@v1'
+          - name: solaris
+            version: "11.4"
+            action: 'vmactions/solaris-vm@v1'
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build test binaries
+        run: |
+          parent="$(dirname $PWD)/"
+          go list -f '{{.Dir}}' ./... | egrep -v 'imports|sysfs' | while IFS= read -r pkg; do
+          basepath="${pkg#${parent}}"
+          echo go test "${pkg}" -c -o "_tests/${basepath}.test"
+          go test "${pkg}" -c -o "_tests/${basepath}.test"
+          done
+          go build -o wazerocli ./cmd/wazero
+          envsubst < ./.github/actions/vmactions/template.yml > ./.github/actions/vmactions/action.yml
+        env:
+          GOOS: ${{ matrix.os.name }}
+          VMACTIONS: ${{ matrix.os.action }}
+
+      - name: Run built test binaries
+        uses: ./.github/actions/vmactions
+        env:
+          WAZEROCLI: ./wazerocli
+        with:
+          envs: WAZEROCLI
+          # This runs all tests compiled above in sequence.
+          run: find _tests -name "*.test" | xargs -t -Itestbin nice testbin -test.short -test.v
 
   # This ensures that internal/integration_test/fuzz is runnable, and is not intended to
   # run full-length fuzzing while trying to find low-hanging frontend bugs.
   fuzz:
-    name: Minimal Fuzzing (${{ matrix.platform.os }}, ${{ matrix.platform.arch }} )
+    name: Minimal Fuzzing (${{ matrix.platform.os }}, ${{ matrix.platform.arch }})
     runs-on: ${{ matrix.platform.os }}
     strategy:
       fail-fast: false  # don't fail fast as sometimes failures are arch/OS specific
       matrix:  # Use versions consistent with wazero's Go support policy.
         platform:
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             arch: amd64
-          - os: macos-14
+          - os: macos-26
             arch: arm64
 
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-go@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
         with:
           go-version: ${{ env.GO_VERSION }}
 
-      - uses: actions/cache@v3
+      - uses: actions/cache@v5
         id: cache
         with:
           # Cache corpus and artifacts so that we don't start from scratch but rather with a meaningful corpus
